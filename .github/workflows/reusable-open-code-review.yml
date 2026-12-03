@@ -1,0 +1,82 @@
+name: OpenCodeReview
+
+on:
+  workflow_call:
+    secrets:
+      OPENCODE_GO_API_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      pr_number: ${{ steps.command.outputs.pr_number }}
+    steps:
+      - name: Match the owner's exact PR comment
+        id: command
+        shell: bash
+        run: |
+          # Actions expressions compare strings case-insensitively; jq does not.
+          [[ "$GITHUB_EVENT_NAME" == issue_comment ]] || exit 0
+          jq -r '
+            select(.action == "created" and
+                   (.issue.pull_request | type == "object") and
+                   .comment.user.id == 187534285 and
+                   .comment.body == "/open-code-review" and
+                   (.issue.number | type == "number" and . > 0 and floor == .))
+            | "pr_number=\(.issue.number)"
+          ' "$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"
+
+  review:
+    needs: gate
+    # A manual re-run is not a new owner comment.
+    if: github.run_attempt == '1' && needs.gate.outputs.pr_number != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Resolve the current PR base and head
+        id: pr_context
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+          GO_KEY_CONFIGURED: ${{ secrets.OPENCODE_GO_API_KEY != '' }}
+        run: |
+          if [[ "$GO_KEY_CONFIGURED" != true ]]; then
+            echo '::error::Set the OPENCODE_GO_API_KEY Actions secret before requesting a review.'
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -er '
+            if (.base.ref | type == "string" and length > 0 and (startswith("-") | not)) and
+               (.head.sha | test("^[0-9a-f]{40}$")) then
+              "base_ref=\(.base.ref)", "head_sha=\(.head.sha)"
+            else error("Invalid PR base or head") end
+          ' >> "$GITHUB_OUTPUT"
+
+      - name: Run OpenCodeReview
+        uses: alibaba/open-code-review@d4f568f71d3a9d5c5ec972791b1509e40cd31ad1 # v1.14.4
+        with:
+          ocr_version: '1.14.4'
+          pr_number: ${{ needs.gate.outputs.pr_number }}
+          base_ref: ${{ steps.pr_context.outputs.base_ref }}
+          head_sha: ${{ steps.pr_context.outputs.head_sha }}
+          llm_url: https://opencode.ai/inference/go/openai/v1
+          llm_model: glm-5.3-flash
+          llm_protocol: openai
+          llm_use_anthropic: 'false'
+          llm_auth_token: ${{ secrets.OPENCODE_GO_API_KEY }}
+          llm_extra_headers: 'x-opencode-session={ocr_session_key}'
+          # Do not send the action's default provider-specific thinking field.
+          llm_extra_body: '{}'
+          effort: low
+          review_concurrency: '1'
+          max_tokens_budget: '100000'
+          llm_timeout: '60'
+          review_task_timeout: '5'
+          upload_artifacts: 'false'

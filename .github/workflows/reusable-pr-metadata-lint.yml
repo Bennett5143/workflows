@@ -1,0 +1,35 @@
+name: PR metadata lint
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  lint:
+    name: PR metadata lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR title and branch
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const pr = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request;
+          const types = 'feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert';
+          const titlePattern = new RegExp(`^(?:${types})(?:\\([^\\s()]+\\))?!?: (?=[^\\r\\n]*\\S)[^\\r\\n]+$`);
+          const branchPattern = new RegExp(`^(?:${types})/[a-z0-9]+(?:-[a-z0-9]+)*$`);
+          const matches = (pattern, value) => typeof value === 'string' && pattern.exec(value)?.[0] === value;
+          const dependabot = pr.user?.login === 'dependabot[bot]' &&
+            pr.user?.type === 'Bot' && pr.user?.id === 49699333;
+          let valid = true;
+          if (!matches(titlePattern, pr.title)) {
+            console.error('Invalid PR title; use type(scope): description or type: description.');
+            valid = false;
+          }
+          if (!dependabot && !matches(branchPattern, pr.head?.ref)) {
+            console.error('Invalid branch name; use type/kebab-case.');
+            valid = false;
+          }
+          if (!valid) process.exitCode = 1;
+          NODE
